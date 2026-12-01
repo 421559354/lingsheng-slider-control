@@ -12,8 +12,8 @@ android {
         applicationId = "com.lingsheng.slidercontrol"
         minSdk = 26
         targetSdk = 37
-        versionCode = 4
-        versionName = "1.3-calibration-layout"
+        versionCode = 5
+        versionName = "1.4-tap-move"
     }
 
     buildFeatures {

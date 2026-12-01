@@ -49,6 +49,8 @@ class MainActivity : ComponentActivity() {
             var sessionState by remember { mutableStateOf(BluetoothSessionState()) }
             var actionMessage by remember { mutableStateOf("") }
             var roundTripStatusMessage by remember { mutableStateOf("") }
+            var continuousManualDirection by remember { mutableStateOf<ManualDirection?>(null) }
+            var manualHoldActive by remember { mutableStateOf(false) }
             var showSettings by remember { mutableStateOf(false) }
             var showExampleLibrary by remember { mutableStateOf(false) }
             var selectedExample by remember { mutableStateOf<LoadedExample?>(null) }
@@ -74,7 +76,11 @@ class MainActivity : ComponentActivity() {
                     context = applicationContext,
                     onStateChanged = {
                         sessionState = it
-                        if (it.phase != BluetoothSessionPhase.Connected) actionMessage = ""
+                        if (it.phase != BluetoothSessionPhase.Connected) {
+                            actionMessage = ""
+                            continuousManualDirection = null
+                            manualHoldActive = false
+                        }
                     },
                     onBytesReceived = { /* Response framing is intentionally not guessed. */ },
                 )
@@ -93,6 +99,14 @@ class MainActivity : ComponentActivity() {
                         )
                     },
                 )
+            }
+
+            fun stopContinuousManual(): Boolean {
+                if (continuousManualDirection == null) return true
+                continuousManualDirection = null
+                val result = coordinator.stop()
+                actionMessage = result.message
+                return result.accepted
             }
 
             fun refreshPairedDevices() {
@@ -115,6 +129,8 @@ class MainActivity : ComponentActivity() {
             }
             LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
                 if (sessionState.phase == BluetoothSessionPhase.Connected) coordinator.stop()
+                continuousManualDirection = null
+                manualHoldActive = false
             }
             DisposableEffect(session) {
                 onDispose { session.close() }
@@ -144,6 +160,7 @@ class MainActivity : ComponentActivity() {
                 repeatContinuously = repeatContinuously,
                 calibrationReady = calibration.isValid(),
                 motionEnabled = coordinator.motionReady(),
+                continuousManualDirection = continuousManualDirection,
                 busy = sessionState.phase == BluetoothSessionPhase.Connecting,
                 roundTripAvailable = roundTripUnavailableReason == null,
                 roundTripUnavailableReason = roundTripUnavailableReason ?: "",
@@ -212,7 +229,17 @@ class MainActivity : ComponentActivity() {
                                 permissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
                             }
                         },
-                        onDisconnect = { session.disconnect(); actionMessage = "" },
+                        onDisconnect = {
+                            if (continuousManualDirection != null || manualHoldActive) {
+                                continuousManualDirection = null
+                                manualHoldActive = false
+                                val result = coordinator.stop()
+                                actionMessage = "${result.message}；确认停稳后再点断开"
+                            } else {
+                                session.disconnect()
+                                actionMessage = ""
+                            }
+                        },
                         onOpenBluetoothSettings = { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) },
                         onRequestBluetoothPermission = {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -237,25 +264,56 @@ class MainActivity : ComponentActivity() {
                         onRepeatCountChange = { repeatCount = it; roundTripStatusMessage = "" },
                         onRepeatModeChange = { repeatContinuously = it; roundTripStatusMessage = "" },
                         onManualStart = { direction ->
-                            actionMessage = coordinator.beginManual(
-                                if (direction == ManualDirection.Forward) MotionDirection.Forward else MotionDirection.Reverse,
-                            ).message
+                            if (stopContinuousManual()) {
+                                val result = coordinator.beginManual(
+                                    if (direction == ManualDirection.Forward) MotionDirection.Forward else MotionDirection.Reverse,
+                                )
+                                manualHoldActive = result.accepted
+                                actionMessage = result.message
+                            }
                         },
-                        onManualStop = { actionMessage = coordinator.endManual().message },
+                        onManualStop = {
+                            if (manualHoldActive) {
+                                manualHoldActive = false
+                                actionMessage = coordinator.endManual().message
+                            }
+                        },
+                        onContinuousManualTap = { direction ->
+                            if (manualHoldActive) {
+                                actionMessage = "请先松开按住移动的按钮"
+                            } else if (continuousManualDirection == direction) {
+                                stopContinuousManual()
+                            } else if (stopContinuousManual()) {
+                                val result = coordinator.beginManual(
+                                    if (direction == ManualDirection.Forward) MotionDirection.Forward else MotionDirection.Reverse,
+                                )
+                                continuousManualDirection = direction.takeIf { result.accepted }
+                                actionMessage = if (result.accepted) {
+                                    "持续${if (direction == ManualDirection.Forward) "正向" else "反向"}命令已排队；再次点当前方向或点底部停止结束"
+                                } else result.message
+                            }
+                        },
                         onRoundTripStart = {
-                            val result = coordinator.startRoundTrip(
-                                distanceMm.toDoubleOrNull() ?: Double.NaN,
-                                requestedRepeatCount,
-                            )
-                            actionMessage = result.message
-                            roundTripStatusMessage = result.message
+                            if (manualHoldActive) {
+                                actionMessage = "请先松开按住移动的按钮"
+                                roundTripStatusMessage = actionMessage
+                            } else if (stopContinuousManual()) {
+                                val result = coordinator.startRoundTrip(
+                                    distanceMm.toDoubleOrNull() ?: Double.NaN,
+                                    requestedRepeatCount,
+                                )
+                                actionMessage = result.message
+                                roundTripStatusMessage = result.message
+                            }
                         },
                         onStop = {
+                            continuousManualDirection = null
+                            manualHoldActive = false
                             actionMessage = coordinator.stop().message
                             roundTripStatusMessage = actionMessage
                         },
-                        onOpenExamples = { showExampleLibrary = true },
-                        onOpenSettings = { showSettings = true },
+                        onOpenExamples = { stopContinuousManual(); showExampleLibrary = true },
+                        onOpenSettings = { stopContinuousManual(); showSettings = true },
                     )
                 }
             }

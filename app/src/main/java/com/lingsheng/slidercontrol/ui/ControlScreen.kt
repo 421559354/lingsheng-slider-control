@@ -54,6 +54,7 @@ data class ControlUiState(
     val repeatContinuously: Boolean = true,
     val calibrationReady: Boolean = false,
     val motionEnabled: Boolean = false,
+    val continuousManualDirection: ManualDirection? = null,
     val busy: Boolean = false,
     val roundTripAvailable: Boolean = false,
     val roundTripUnavailableReason: String = "先连接控制板并完成有效校准",
@@ -73,6 +74,7 @@ fun ControlScreen(
     onRepeatModeChange: (Boolean) -> Unit,
     onManualStart: (ManualDirection) -> Unit,
     onManualStop: () -> Unit,
+    onContinuousManualTap: (ManualDirection) -> Unit,
     onRoundTripStart: () -> Unit,
     onStop: () -> Unit,
     onOpenExamples: () -> Unit,
@@ -97,7 +99,13 @@ fun ControlScreen(
             ConnectionCard(state, onConnect, onDisconnect, onOpenBluetoothSettings, onRequestBluetoothPermission)
             SpeedCard(state.speedMmPerSecond, !state.busy, onSpeedChange)
             SafetyNotice()
-            ManualCard(state.motionEnabled && !state.busy, onManualStart, onManualStop)
+            ManualCard(
+                state.motionEnabled && !state.busy,
+                state.continuousManualDirection,
+                onManualStart,
+                onManualStop,
+                onContinuousManualTap,
+            )
             RoundTripCard(
                 state = state,
                 onDistanceChange = onDistanceChange,
@@ -106,7 +114,7 @@ fun ControlScreen(
                 onStart = onRoundTripStart,
             )
             Text(
-                "松开正反向按键即停止。没有控制板位置反馈时，本页不显示虚构的实时位置。",
+                "按住移动松手即停；持续移动需再次点当前方向或点底部停止。控制板没有位置反馈，本页不显示实时位置。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.secondary,
                 modifier = Modifier.padding(horizontal = 2.dp),
@@ -134,7 +142,7 @@ private fun SafetyNotice() {
         shape = RoundedCornerShape(14.dp),
     ) {
         Text(
-            "手动移动不受最大行程设置限制，请全程看护。松开按键或点击停止只会排队发送停止帧，应用无法确认电机已停稳；未验证断连停机和实体限位前，请保持断电开关可触及。",
+            "手动移动不受最大行程设置限制，持续移动也不会自动到端停下。请全程看护并远离运动部件。松开按键或点击停止只会排队发送停止帧，应用无法确认电机已停稳；请保持断电开关可触及。",
             modifier = Modifier.padding(14.dp),
             color = MaterialTheme.colorScheme.onErrorContainer,
             style = MaterialTheme.typography.bodySmall,
@@ -247,8 +255,10 @@ private fun SpeedCard(value: String, enabled: Boolean, onValueChange: (String) -
 @Composable
 private fun ManualCard(
     enabled: Boolean,
+    continuousDirection: ManualDirection?,
     onStart: (ManualDirection) -> Unit,
     onStop: () -> Unit,
+    onContinuousTap: (ManualDirection) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("手动移动", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -259,10 +269,47 @@ private fun ManualCard(
                 color = MaterialTheme.colorScheme.secondary,
             )
         }
+        Text("按住移动 · 松开即停", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             HoldButton("←   反向", ManualDirection.Reverse, enabled, onStart, onStop, Modifier.weight(1f))
             HoldButton("正向   →", ManualDirection.Forward, enabled, onStart, onStop, Modifier.weight(1f))
         }
+        Text("点按持续移动", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            ContinuousButton(ManualDirection.Reverse, continuousDirection, enabled, onContinuousTap, Modifier.weight(1f))
+            ContinuousButton(ManualDirection.Forward, continuousDirection, enabled, onContinuousTap, Modifier.weight(1f))
+        }
+        if (continuousDirection != null) {
+            Text(
+                "持续${if (continuousDirection == ManualDirection.Forward) "正向" else "反向"}命令已排队；再次点当前方向或点底部“停止”结束。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ContinuousButton(
+    direction: ManualDirection,
+    activeDirection: ManualDirection?,
+    enabled: Boolean,
+    onTap: (ManualDirection) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val selected = direction == activeDirection
+    val name = if (direction == ManualDirection.Forward) "正向" else "反向"
+    Button(
+        onClick = { onTap(direction) },
+        enabled = enabled,
+        modifier = modifier.height(60.dp),
+        shape = RoundedCornerShape(18.dp),
+        colors = if (selected) ButtonDefaults.buttonColors(
+            containerColor = MaterialTheme.colorScheme.errorContainer,
+            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        ) else ButtonDefaults.buttonColors(),
+    ) {
+        Text(if (selected) "■ 停止$name" else if (direction == ManualDirection.Forward) "持续正向 →" else "← 持续反向")
     }
 }
 
@@ -282,8 +329,11 @@ private fun HoldButton(
                 if (enabled) {
                     detectTapGestures(onPress = {
                         onStart(direction)
-                        tryAwaitRelease()
-                        onStop()
+                        try {
+                            tryAwaitRelease()
+                        } finally {
+                            onStop()
+                        }
                     })
                 }
             },
